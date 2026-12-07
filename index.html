@@ -164,7 +164,7 @@ input[type=range]{width:100%;accent-color:var(--pri)}
 <div id="splash" role="img" aria-label="규태와 지영이의 두근두근 외국어공부 — 여행도, 일상도, 자신 있게 외국어로!"><div class="bg"></div><img src="splash.webp" alt="" decoding="async"><div class="ver" id="splashVer"></div></div>
 <script>
 // 앱 버전 — 고칠 때마다 sw.js의 VERSION과 같이 올려 주세요
-const APP_VERSION="v31";const APP_DATE="2026-11-16";
+const APP_VERSION="v32";const APP_DATE="2026-11-16";
 // 실행 화면: 4초 보여 주고 사라짐. 화면을 누르면 바로 넘어가요.
 (function(){const el=document.getElementById("splash");let gone=false;
   document.getElementById("splashVer").textContent=APP_VERSION+" · "+APP_DATE;
@@ -190,17 +190,17 @@ const NUM={zero:"0",one:"1",two:"2",three:"3",four:"4",five:"5",six:"6",seven:"7
 const STOP=new Set("a an the is am are was were be been being to of in on at for with by from up about into over after and or but if so than then that this these those it its i me my mine you your yours he him his she her hers we us our they them their what which who whom whose when where why how do does did have has had will would can could shall should may might must not no yes there here just very too also all any some each every as please let get got".split(" "));
 
 // LCS: a의 각 원소가 b와 맞았는지
-function lcsHits(a,b){
+function lcsHits(a,b,eq){eq=eq||((x,y)=>x===y);
   const n=a.length,m=b.length;const dp=Array.from({length:n+1},()=>new Uint16Array(m+1));
-  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)dp[i][j]=a[i]===b[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);
+  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)dp[i][j]=eq(a[i],b[j])?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);
   const hit=new Array(n).fill(false);let i=0,j=0;
-  while(i<n&&j<m){if(a[i]===b[j]){hit[i]=true;i++;j++;}else if(dp[i+1][j]>=dp[i][j+1])i++;else j++;}
+  while(i<n&&j<m){if(eq(a[i],b[j])&&dp[i][j]===dp[i+1][j+1]+1){hit[i]=true;i++;j++;}else if(dp[i+1][j]>=dp[i][j+1])i++;else j++;}
   return hit;
 }
 // 표시 단위(units)별 정답 여부와 점수
-function scoreUnits(units,tokFn,heard){
+function scoreUnits(units,tokFn,heard,eq){
   const flat=[];units.forEach((u,i)=>tokFn(u.t).forEach(t=>flat.push({t,i})));
-  const hit=lcsHits(flat.map(x=>x.t),heard);
+  const hit=lcsHits(flat.map(x=>x.t),heard,eq);
   const n=flat.length,matched=hit.filter(Boolean).length;
   const ok=units.map((u,i)=>{let has=false,all=true;flat.forEach((x,k)=>{if(x.i===i){has=true;if(!hit[k])all=false;}});return !has||all;});
   return{pct:n?Math.round(matched/n*100):0,ok};
@@ -271,8 +271,20 @@ function fixAcronymsEn(units,target,heard){
         if(prev&&tIdx>0&&target[tIdx-1]==="an"&&["one","1","on","and","in","a","uh"].includes(prev))h[i-1]="an";
         h=[...h.slice(0,i),ac,...h.slice(end)];break;}}}
   return h;}
+// 소리가 비슷하면 같은 단어로 쳐 주기 (stoked≈stuck, quotation≈quotations …)
+// 철자를 대충 발음 기호처럼 바꾼 "소리 열쇠"를 비교해요. 3글자 미만 단어(a, an, in, on …)는 정확히 같아야 해요.
+function soundKey(w){let s=String(w).toLowerCase().replace(/[^a-z]/g,"");if(!s)return w;
+  s=s.replace(/^kn|^gn|^pn|^wr/,m=>m[1]).replace(/^x/,"s").replace(/tion|sion/g,"xn").replace(/ph/g,"f").replace(/gh/g,"")
+    .replace(/[cs]h/g,"x").replace(/th/g,"0").replace(/ck|q/g,"k").replace(/c(?=[eiy])/g,"s").replace(/c/g,"k").replace(/dg/g,"j")
+    .replace(/z/g,"s").replace(/v/g,"f").replace(/(.)\1+/g,"$1");
+  return s.replace(/(?!^)h/g,"").replace(/[aeiouy]+/g,"a");} // 모음은 "있다"만 남기고 종류는 무시
+function lev(a,b){if(a===b)return 0;const m=a.length,n=b.length;if(!m||!n)return m||n;let p=[...Array(n+1).keys()];
+  for(let i=1;i<=m;i++){const c=[i];for(let j=1;j<=n;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=c;}return p[n];}
+function soundEq(a,b){if(a===b)return true;if(a.length<3||b.length<3||/\d/.test(a+b))return false;
+  const ka=soundKey(a),kb=soundKey(b);if(ka===kb)return true;
+  return Math.min(ka.length,kb.length)>=6&&lev(ka,kb)<=1;} // 긴 단어만 한 글자 차이 허용
 function scoreEn(units,heard){const target=units.flatMap(u=>normWord(u.t));
-  const r=scoreUnits(units,normWord,fixEndingsEn(target,fixAcronymsEn(units,target,fixSpacingEn(target,String(heard||"").split(/\s+/).flatMap(normWord)))));return{pct:r.pct,line:"text",unitOk:r.ok};}
+  const r=scoreUnits(units,normWord,fixEndingsEn(target,fixAcronymsEn(units,target,fixSpacingEn(target,String(heard||"").split(/\s+/).flatMap(normWord)))),soundEq);return{pct:r.pct,line:"text",unitOk:r.ok};}
 
 // ---------- 일본어 ----------
 const kataToHira=s=>String(s).replace(/[ァ-ヶ]/g,c=>String.fromCharCode(c.charCodeAt(0)-0x60));
@@ -678,7 +690,11 @@ function listen(lang){return new Promise((resolve,reject)=>{
   // 연속 인식: Azure가 중간에 끊어도 계속 듣고, 조용한 시간은 앱이 직접 잽니다
   const finals=[];let partial="";
   const joined=k=>finals.map(f=>f[k]).filter(Boolean).join(" ");
-  const altsNow=()=>{const a=[joined("display"),joined("lexical")];if(partial)a.unshift((joined("display")+" "+partial).trim());return[...new Set(a.map(x=>x.trim()).filter(Boolean))];};
+  const altsNow=()=>{const a=[joined("display"),joined("lexical")];
+    for(let k=0;k<3;k++)if(finals.some(f=>f.nb&&f.nb[k]))a.push(finals.map(f=>(f.nb&&f.nb[k])||f.display).join(" "));
+    // 조각마다 정답에 가장 가까운 후보를 골라 이어 붙인 것도 후보로
+    try{const cs=cur();if(cs&&finals.length>1){const pu=getPrep().units;a.push(finals.map(f=>[f.display,...(f.nb||[])].reduce((b,x)=>scoreAny(cs.lang,pu,cs.reading,x).pct>scoreAny(cs.lang,pu,cs.reading,b).pct?x:b)).join(" "));}}catch(e){}
+    if(partial)a.unshift((joined("display")+" "+partial).trim());return[...new Set(a.map(x=>x.trim()).filter(Boolean))];};
   // 노래방이 다 채워지면(100점) 4초 기다리지 않고 바로 끝냄
   const allSaid=()=>{try{const cs=cur();if(!cs||cs.lang!==lang||!P.interim)return false;return scoreAny(cs.lang,getPrep().units,cs.reading,P.interim).pct>=100;}catch(e){return false;}};
   const showHeard=()=>{P.interim=(joined("display")+" "+partial).trim();updateLive();};
@@ -717,8 +733,9 @@ function listen(lang){return new Promise((resolve,reject)=>{
       const r3=(P.round===3&&!P.review)||!!P.quiz;setStatus("speak",r3?"🎙 기억해서 외국어로 말해 보세요":"🎙 따라 말하세요");};
     recognizer.recognizing=(_,event)=>{if(done)return;partial=event.result.text||"";showHeard();armQuiet(allSaid()?SPEECH_DONE_MS:SPEECH_PAUSE_MS);};
     recognizer.recognized=(_,event)=>{if(done)return;const r=event.result;
-      if(r.reason===sdk.ResultReason.RecognizedSpeech&&r.text){let lex="";try{const d=JSON.parse(r.json);lex=(d.NBest&&d.NBest[0]&&d.NBest[0].Lexical)||"";}catch(e){}
-        finals.push({display:r.text,lexical:lex});partial="";showHeard();armQuiet(allSaid()?SPEECH_DONE_MS:SPEECH_PAUSE_MS);}};
+      if(r.reason===sdk.ResultReason.RecognizedSpeech&&r.text){let lex="",nb=[];try{const d=JSON.parse(r.json);lex=(d.NBest&&d.NBest[0]&&d.NBest[0].Lexical)||"";
+          nb=(d.NBest||[]).slice(1,4).map(x=>x.Display||x.Lexical||"").filter(Boolean);}catch(e){} // Azure의 2~4번째 후보도 채점에 써요
+        finals.push({display:r.text,lexical:lex,nb});partial="";showHeard();armQuiet(allSaid()?SPEECH_DONE_MS:SPEECH_PAUSE_MS);}};
     const cancelError=event=>{
       if(event.reason!==sdk.CancellationReason.Error)return null;
       if(event.errorCode===sdk.CancellationErrorCode.AuthenticationFailure){SPEECH.token=null;return {error:"azure-auth",detail:event.errorDetails};}
