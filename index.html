@@ -164,7 +164,7 @@ input[type=range]{width:100%;accent-color:var(--pri)}
 <div id="splash" role="img" aria-label="규태와 지영이의 두근두근 외국어공부 — 여행도, 일상도, 자신 있게 외국어로!"><div class="bg"></div><img src="splash.webp" alt="" decoding="async"><div class="ver" id="splashVer"></div></div>
 <script>
 // 앱 버전 — 고칠 때마다 sw.js의 VERSION과 같이 올려 주세요
-const APP_VERSION="v35";const APP_DATE="2026-12-11";
+const APP_VERSION="v36";const APP_DATE="2026-12-11";
 // 실행 화면: 4초 보여 주고 사라짐. 화면을 누르면 바로 넘어가요.
 (function(){const el=document.getElementById("splash");let gone=false;
   document.getElementById("splashVer").textContent=APP_VERSION+" · "+APP_DATE;
@@ -827,7 +827,7 @@ const cur=()=>byId(P.quiz?P.quiz.sid:P.queue[P.i]);
 const myDecks=()=>S.decks.filter(d=>d.user===S.me);
 const deckById=id=>S.decks.find(d=>d.id===id);
 const maxRound=s=>s&&s.ko?3:2;
-const ORDER_NAME={seq:"순서대로",shuffle:"섞어서",random:"랜덤"};
+const ORDER_NAME={seq:"순서대로",shuffle:"섞어서",random:"랜덤",unfinished:"미완료만"};
 // 진행 속도별 대기 시간(ms): 통과 후 / 틀림 후 / 3회차 틀림·복습 / 넘어가기 / 소리 없음
 const WAITS={slow:{pass:2600,fail:1800,r3:1500,skip:1800,quiet:1200},normal:{pass:1300,fail:1800,r3:1500,skip:1800,quiet:1200},fast:{pass:700,fail:1100,r3:1000,skip:1200,quiet:800}};
 const W=k=>(WAITS[S.settings.speed]||WAITS.normal)[k];
@@ -869,9 +869,10 @@ function pickWeighted(ids,n){const pool=ids.map(id=>({id,w:weightOf(id)}));const
 // 연습 방식 고르기 창
 let CHO=null;
 function chooseRounds(v){S.settings.rounds=v;save();choose(CHO);}
-function choose(mode){const ids=buildQueue(mode);if(!ids.length){toast("연습할 문장이 없어요");return;}CHO=mode;
+function choose(mode){const ids=buildQueue(mode);if(!ids.length){toast("연습할 문장이 없어요");return;}CHO=mode;const unfinished=ids.filter(id=>myPeek(id).status!=="done").length;
   openModal(`<h2>${esc(modeLabel(mode))} <span class="muted small">${ids.length}문장</span></h2><p class="muted small" style="margin-top:-6px">어떻게 연습할까요?</p>
   <div style="display:grid;gap:10px;margin-top:8px">
+    <button class="btn" style="padding:14px;justify-content:space-between" onclick="chooseGo('unfinished')" ${unfinished?"":"disabled"}><span>📝 미완료만 (${unfinished})</span><span class="muted small">안 한 문장·미완료·틀림</span></button>
     <button class="btn" style="padding:14px;justify-content:space-between" onclick="chooseGo('seq')"><span>▶ 순서대로</span><span class="muted small">처음부터 차례대로</span></button>
     <button class="btn" style="padding:14px;justify-content:space-between" onclick="chooseGo('shuffle')"><span>🔀 섞어서</span><span class="muted small">전부 한 번씩, 순서만 랜덤</span></button>
     <div class="row" style="flex-wrap:nowrap;border:1.5px solid var(--line);border-radius:14px;padding:8px 8px 8px 14px">
@@ -882,7 +883,8 @@ function choose(mode){const ids=buildQueue(mode);if(!ids.length){toast("연습�
   </div>`);}
 function quizRule(){const q=S.settings.quiz;return q.mode==="every"?`${q.every}문장마다`:`문장마다 ${q.pct}% 확률`;}
 function chooseGo(order){const mode=CHO;let ids=buildQueue(mode);
-  if(order==="shuffle")ids=shuffle(ids);
+  if(order==="unfinished"){ids=ids.filter(id=>myPeek(id).status!=="done");if(!ids.length){toast("미완료 문장이 없어요");return;}}
+  else if(order==="shuffle")ids=shuffle(ids);
   else if(order==="random"){const n=Math.round(+$("#choN").value);if(!(n>=1)){toast("개수를 숫자로 넣어 주세요");return;}ids=pickWeighted(ids,Math.min(n,ids.length));}
   const qz=mode.kind==="photo"?false:$("#choQuiz").checked;closeModal();startPractice(mode,{order,queue:ids,quizOn:qz});}
 
