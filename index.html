@@ -164,7 +164,7 @@ input[type=range]{width:100%;accent-color:var(--pri)}
 <div id="splash" role="img" aria-label="규태와 지영이의 두근두근 외국어공부 — 여행도, 일상도, 자신 있게 외국어로!"><div class="bg"></div><img src="splash.webp" alt="" decoding="async"><div class="ver" id="splashVer"></div></div>
 <script>
 // 앱 버전 — 고칠 때마다 sw.js의 VERSION과 같이 올려 주세요
-const APP_VERSION="v32";const APP_DATE="2026-11-16";
+const APP_VERSION="v33";const APP_DATE="2026-11-16";
 // 실행 화면: 4초 보여 주고 사라짐. 화면을 누르면 바로 넘어가요.
 (function(){const el=document.getElementById("splash");let gone=false;
   document.getElementById("splashVer").textContent=APP_VERSION+" · "+APP_DATE;
@@ -194,13 +194,17 @@ function lcsHits(a,b,eq){eq=eq||((x,y)=>x===y);
   const n=a.length,m=b.length;const dp=Array.from({length:n+1},()=>new Uint16Array(m+1));
   for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)dp[i][j]=eq(a[i],b[j])?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);
   const hit=new Array(n).fill(false);let i=0,j=0;
-  while(i<n&&j<m){if(eq(a[i],b[j])&&dp[i][j]===dp[i+1][j+1]+1){hit[i]=true;i++;j++;}else if(dp[i+1][j]>=dp[i][j+1])i++;else j++;}
-  return hit;
+  const used=new Set();
+  while(i<n&&j<m){if(eq(a[i],b[j])&&dp[i][j]===dp[i+1][j+1]+1){hit[i]=true;used.add(j);i++;j++;}else if(dp[i+1][j]>=dp[i][j+1])i++;else j++;}
+  hit.used=used;return hit;
 }
 // 표시 단위(units)별 정답 여부와 점수
-function scoreUnits(units,tokFn,heard,eq){
+// repair: 문장 끝에 다시 말한 단어로 앞에서 놓친 단어를 채워 줌 (순서가 달라도 남은 단어와 맞으면 인정)
+function scoreUnits(units,tokFn,heard,eq,repair){
   const flat=[];units.forEach((u,i)=>tokFn(u.t).forEach(t=>flat.push({t,i})));
   const hit=lcsHits(flat.map(x=>x.t),heard,eq);
+  if(repair){const e=eq||((x,y)=>x===y);const used=hit.used;
+    flat.forEach((x,k)=>{if(hit[k])return;for(let j=0;j<heard.length;j++){if(!used.has(j)&&e(x.t,heard[j])){hit[k]=true;used.add(j);break;}}});}
   const n=flat.length,matched=hit.filter(Boolean).length;
   const ok=units.map((u,i)=>{let has=false,all=true;flat.forEach((x,k)=>{if(x.i===i){has=true;if(!hit[k])all=false;}});return !has||all;});
   return{pct:n?Math.round(matched/n*100):0,ok};
@@ -282,9 +286,14 @@ function lev(a,b){if(a===b)return 0;const m=a.length,n=b.length;if(!m||!n)return
   for(let i=1;i<=m;i++){const c=[i];for(let j=1;j<=n;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=c;}return p[n];}
 function soundEq(a,b){if(a===b)return true;if(a.length<3||b.length<3||/\d/.test(a+b))return false;
   const ka=soundKey(a),kb=soundKey(b);if(ka===kb)return true;
-  return Math.min(ka.length,kb.length)>=6&&lev(ka,kb)<=1;} // 긴 단어만 한 글자 차이 허용
+  return Math.min(ka.length,kb.length)>=6&&ka[0]===kb[0]&&lev(ka,kb)<=1;} // 첫소리가 다르면 다른 단어 (maternal≠paternal) // 긴 단어만 한 글자 차이 허용
 function scoreEn(units,heard){const target=units.flatMap(u=>normWord(u.t));
-  const r=scoreUnits(units,normWord,fixEndingsEn(target,fixAcronymsEn(units,target,fixSpacingEn(target,String(heard||"").split(/\s+/).flatMap(normWord)))),soundEq);return{pct:r.pct,line:"text",unitOk:r.ok};}
+  const r=scoreUnits(units,normWord,fixEndingsEn(target,fixAcronymsEn(units,target,fixSpacingEn(target,String(heard||"").split(/\s+/).flatMap(normWord)))),soundEq,true);return{pct:r.pct,line:"text",unitOk:r.ok};}
+// 짧은 문장(3~4단어)은 한 단어 틀려도 통과 (한 단어만 틀려도 75점 이하라 너무 엄격해서)
+function shortPass(s,best){if(!s||!best||best.pct>=100)return false;
+  const n=s.lang==="ja"?(String(s.reading||"").split(/\s+/).filter(Boolean).length||unitsJa(s.text).filter(u=>u.sc!=="p").length)
+                       :parseEn(s.text).flatMap(u=>normWord(u.t)).length;
+  return n>=3&&n<=4&&best.pct>=Math.floor((n-1)/n*100);}
 
 // ---------- 일본어 ----------
 const kataToHira=s=>String(s).replace(/[ァ-ヶ]/g,c=>String.fromCharCode(c.charCodeAt(0)-0x60));
@@ -572,7 +581,12 @@ function sfxWav(notes){const sr=22050,len=Math.ceil(sr*(Math.max(...notes.map(n=
   for(let i=0;i<len;i++)dv.setInt16(44+i*2,Math.max(-1,Math.min(1,buf[i]*k))*32767,true);
   return URL.createObjectURL(new Blob([dv],{type:"audio/wav"}));}
 function sfxEl(kind){if(!SFX.el[kind]){const a=new Audio(sfxWav(SFX_NOTES[kind]));a.preload="auto";a.setAttribute("playsinline","");SFX.el[kind]=a;}return SFX.el[kind];}
-function sfx(kind){if(!S.settings.sfx||!SFX_NOTES[kind])return;try{const a=sfxEl(kind);a.muted=false;a.volume=1;a.currentTime=0;const p=a.play();if(p)p.catch(()=>{});}catch(e){}}
+// 효과음이 완전히 끝나면 끝나는 Promise를 돌려줘요 (아이폰은 효과음과 읽어 주기 목소리가 겹치면 목소리가 씹혀서)
+function sfx(kind){if(!S.settings.sfx||!SFX_NOTES[kind])return Promise.resolve();
+  return new Promise(res=>{let t=null;const done=()=>{clearTimeout(t);res();};
+    try{const a=sfxEl(kind);a.muted=false;a.volume=1;a.currentTime=0;a.onended=done;
+      const len=Math.max(...SFX_NOTES[kind].map(n=>n[1]+n[2]))+0.1;t=setTimeout(done,len*1000+400);
+      const p=a.play();if(p)p.catch(done);}catch(e){done();}});}
 // 아이폰은 화면을 누른 순간에 한 번 재생해 둔 소리만 나중에 자동으로 낼 수 있어서, 첫 터치 때 소리 없이 한 번씩 틀어 둠
 document.addEventListener("pointerdown",()=>{if(SFX.unlocked||!S.settings.sfx)return;SFX.unlocked=true;
   for(const k in SFX_NOTES){try{const a=sfxEl(k);a.muted=true;const p=a.play();if(p)p.then(()=>{a.pause();a.currentTime=0;a.muted=false;}).catch(()=>{a.muted=false;});}catch(e){}}},{passive:true});
@@ -879,10 +893,11 @@ async function cycle(skipTTS){
     setStatus("warn","소리가 안 들렸어요. 다시 들려드릴게요");await sleep(W("quiet"));if(g!==P.gen)return;return cycle();}
   P.noSpeech=0;
   let best=null;for(const a of alts){const r=scoreAny(s.lang,pr.units,s.reading,a);if(!best||r.pct>best.pct)best={...r,heard:a};}
-  P.result=best;const pass=best.pct>=S.settings.threshold;const max=S.settings.maxFail;
+  P.result=best;const pass=best.pct>=S.settings.threshold||shortPass(s,best);const max=S.settings.maxFail;
   // 채점 후 정답 한 번 더 읽어 주기 (깜짝 테스트 실패는 아래에서 바로 정답을 읽어 줘서 건너뜀)
-  sfx(pass?"pass":"fail");
-  if(S.settings.readBack&&!(P.quiz&&!pass)){await sleep(650);if(g!==P.gen)return;setStatus(pass?"ok":"bad",(pass?"⭕ ":"❌ ")+best.pct+"점 · 🔊 정답 다시 들어 보세요");await speak(text,s.lang);if(g!==P.gen)return;rb=true;}
+  // 효과음이 다 끝난 뒤 잠깐 쉬고 읽어요 (겹치면 아이폰에서 목소리가 안 나와요)
+  const sfxDone=sfx(pass?"pass":"fail");renderP();
+  if(S.settings.readBack&&!(P.quiz&&!pass)){await sfxDone;await sleep(300);if(g!==P.gen)return;setStatus(pass?"ok":"bad",(pass?"⭕ ":"❌ ")+best.pct+"점 · 🔊 정답 다시 들어 보세요");await speak(text,s.lang);if(g!==P.gen)return;rb=true;}
   // ⚡ 깜짝 테스트: 기회 한 번
   if(P.quiz){P.sess.quiz.n++;if(pass)P.sess.quiz.ok++;
     addLog({kind:"try",lang:s.lang,sid:s.id,text,round:3,score:best.pct,result:pass?"깜짝성공":"깜짝실패"});
