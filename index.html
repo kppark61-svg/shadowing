@@ -164,7 +164,7 @@ input[type=range]{width:100%;accent-color:var(--pri)}
 <div id="splash" role="img" aria-label="규태와 지영이의 두근두근 외국어공부 — 여행도, 일상도, 자신 있게 외국어로!"><div class="bg"></div><img src="splash.webp" alt="" decoding="async"><div class="ver" id="splashVer"></div></div>
 <script>
 // 앱 버전 — 고칠 때마다 sw.js의 VERSION과 같이 올려 주세요
-const APP_VERSION="v33";const APP_DATE="2026-11-16";
+const APP_VERSION="v34";const APP_DATE="2026-11-16";
 // 실행 화면: 4초 보여 주고 사라짐. 화면을 누르면 바로 넘어가요.
 (function(){const el=document.getElementById("splash");let gone=false;
   document.getElementById("splashVer").textContent=APP_VERSION+" · "+APP_DATE;
@@ -449,7 +449,7 @@ const KEY="dokidoki-v2";
 // 기본 연결값: 처음 켜거나 저장값이 지워져도 따로 입력 없이 바로 작동
 const DEFAULT_SHEET_URL="https://script.google.com/macros/s/AKfycbwD7F7t6hZntilV8UviiyCATtuPH5SfFGFZxvQKXhvvDxy04R9wAToH2_aVywiStt0/exec";
 const DEFAULT_SPEECH_CODE="1111111111111111";
-const DEF_SET={threshold:80,maxFail:3,accent:"en-US",voiceEn:"",voiceJa:"",voiceKo:"",speed:"normal",quiz:{on:true,mode:"random",every:3,pct:30},record:false,readBack:true,sfx:true,rounds:"all",showKo:true,showRead:true,sheetUrl:DEFAULT_SHEET_URL};
+const DEF_SET={threshold:80,maxFail:3,accent:"en-US",voiceEn:"",voiceJa:"",voiceKo:"",speed:"normal",quiz:{on:true,mode:"random",every:3,pct:30},record:false,readBack:true,sfx:true,rounds:"all",tts:"azure",showKo:true,showRead:true,sheetUrl:DEFAULT_SHEET_URL};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -600,7 +600,52 @@ if(window.speechSynthesis)speechSynthesis.onvoiceschanged=()=>{if(view==="settin
 // 아이폰에서 가끔 목소리가 안 나오는 문제 대비:
 // ① 마이크를 막 끈 직후엔 잠깐 기다림(오디오 전환 시간) ② 이전 소리를 끊고 잠깐 쉼 ③ 0.15초 안에 시작 안 하면 한 번 더 시도
 let MIC_OFF_AT=0;
-function speak(text,lang){return new Promise(async res=>{
+// 읽어 주기: 설정이 "Azure"면 Azure 신경망 목소리(컴퓨터·폰 똑같음), 실패하거나 "기기"면 기기 목소리
+async function speak(text,lang){if(!text)return;
+  try{window.speechSynthesis&&speechSynthesis.cancel();}catch(e){}
+  if(S.settings.tts!=="device"){try{await azureSpeak(text,lang);return;}catch(e){if(e==="stopped")return;}}
+  return deviceSpeak(text,lang);}
+
+// ===== Azure 목소리 =====
+// 한 번 받은 소리는 폰에 저장(IndexedDB)해서 다시 받지 않아요 → 사용량이 거의 안 늘어요
+const AZ_VOICES={"en-US":[["en-US-JennyNeural","Jenny (여)"],["en-US-AriaNeural","Aria (여)"],["en-US-AvaNeural","Ava (여)"],["en-US-GuyNeural","Guy (남)"],["en-US-AndrewNeural","Andrew (남)"],["en-US-BrianNeural","Brian (남)"]],
+  "en-GB":[["en-GB-SoniaNeural","Sonia (여)"],["en-GB-LibbyNeural","Libby (여)"],["en-GB-RyanNeural","Ryan (남)"]],
+  "ja":[["ja-JP-NanamiNeural","Nanami (여)"],["ja-JP-KeitaNeural","Keita (남)"]],
+  "ko":[["ko-KR-SunHiNeural","SunHi (여)"],["ko-KR-InJoonNeural","InJoon (남)"]]};
+const azKey=lang=>lang==="ja"?"ja":lang==="ko"?"ko":S.settings.accent==="en-GB"?"en-GB":"en-US";
+const azSetKey=lang=>({ja:"azJa",ko:"azKo","en-GB":"azEnGB","en-US":"azEn"})[azKey(lang)];
+function azVoice(lang){const list=AZ_VOICES[azKey(lang)];const want=S.settings[azSetKey(lang)];return(list.find(v=>v[0]===want)||list[0])[0];}
+const TTS={el:null,mem:new Map(),inflight:new Map(),db:null,stop:null,unlocked:false};
+function ttsEl(){if(!TTS.el){const a=new Audio();a.preload="auto";a.setAttribute("playsinline","");TTS.el=a;}return TTS.el;}
+// 아이폰은 화면을 누른 순간에 한 번 재생해 둔 소리 재생기만 나중에 자동으로 소리를 낼 수 있어서, 첫 터치 때 소리 없이 한 번 틀어 둠
+document.addEventListener("pointerdown",()=>{if(TTS.unlocked)return;TTS.unlocked=true;
+  try{const a=ttsEl();a.muted=true;a.src=sfxWav([[0,0,0.05]]);const p=a.play();if(p)p.then(()=>{a.pause();a.muted=false;}).catch(()=>{a.muted=false;});}catch(e){}},{passive:true});
+function ttsDB(){if(!TTS.db)TTS.db=new Promise(res=>{try{const r=indexedDB.open("dokidoki-tts",1);r.onupgradeneeded=()=>r.result.createObjectStore("a");r.onsuccess=()=>res(r.result);r.onerror=()=>res(null);}catch(e){res(null);}});return TTS.db;}
+async function idbGet(k){const db=await ttsDB();if(!db)return null;return new Promise(res=>{try{const q=db.transaction("a").objectStore("a").get(k);q.onsuccess=()=>res(q.result||null);q.onerror=()=>res(null);}catch(e){res(null);}});}
+async function idbPut(k,v){const db=await ttsDB();if(!db)return;try{db.transaction("a","readwrite").objectStore("a").put(v,k);}catch(e){}}
+async function azureSynth(text,voice){const [sdk,auth]=await Promise.all([loadSpeechSDK(),getSpeechToken()]);
+  return new Promise((res,rej)=>{const cfg=sdk.SpeechConfig.fromAuthorizationToken(auth.token,auth.region);cfg.speechSynthesisVoiceName=voice;
+    cfg.speechSynthesisOutputFormat=sdk.SpeechSynthesisOutputFormat.Audio24Khz48KBitRateMonoMp3;
+    const syn=new sdk.SpeechSynthesizer(cfg,null); // null = 바로 재생하지 않고 소리 데이터만 받기
+    const close=()=>{try{syn.close();}catch(e){}};const t=setTimeout(()=>{close();rej("timeout");},10000);
+    syn.speakTextAsync(text,r=>{clearTimeout(t);close();
+      if(r.reason===sdk.ResultReason.SynthesizingAudioCompleted&&r.audioData&&r.audioData.byteLength)res(new Blob([r.audioData],{type:"audio/mpeg"}));else rej(r.errorDetails||"synth");},
+      e=>{clearTimeout(t);close();rej(e);});});}
+async function ttsBlob(text,lang){const k=azVoice(lang)+"|"+text;
+  if(TTS.mem.has(k))return TTS.mem.get(k);if(TTS.inflight.has(k))return TTS.inflight.get(k);
+  const p=(async()=>{let b=await idbGet(k);if(!b){b=await azureSynth(text,azVoice(lang));idbPut(k,b);}TTS.mem.set(k,b);return b;})();
+  TTS.inflight.set(k,p);try{return await p;}finally{TTS.inflight.delete(k);}}
+function ttsPrefetch(text,lang){if(S.settings.tts==="device"||!text)return;ttsBlob(text,lang).catch(()=>{});}
+function stopTTS(){if(TTS.stop)TTS.stop("stopped");}
+async function azureSpeak(text,lang){stopTTS();let stopped=false;TTS.stop=()=>{stopped=true;};
+  const b=await ttsBlob(text,lang);if(stopped)throw "stopped";
+  const wait=350-(Date.now()-MIC_OFF_AT);if(wait>0)await sleep(wait);if(stopped)throw "stopped";
+  return new Promise((res,rej)=>{const a=ttsEl();const url=URL.createObjectURL(b);let t=null,fin=false;
+    const end=why=>{if(fin)return;fin=true;clearTimeout(t);a.onended=a.onerror=null;try{a.pause();}catch(e){}URL.revokeObjectURL(url);if(TTS.stop===end)TTS.stop=null;why?rej(why):res();};
+    TTS.stop=end;a.onended=()=>end();a.onerror=()=>end("play");a.muted=false;a.volume=1;a.src=url;t=setTimeout(()=>end(),30000);
+    const p=a.play();if(p)p.catch(()=>end("play"));});}
+
+function deviceSpeak(text,lang){return new Promise(async res=>{
   const ss=window.speechSynthesis;if(!ss)return res();
   const wait=350-(Date.now()-MIC_OFF_AT);if(wait>0)await sleep(wait);
   if(ss.speaking||ss.pending){ss.cancel();await sleep(120);}
@@ -780,7 +825,8 @@ const ORDER_NAME={seq:"순서대로",shuffle:"섞어서",random:"랜덤"};
 // 진행 속도별 대기 시간(ms): 통과 후 / 틀림 후 / 3회차 틀림·복습 / 넘어가기 / 소리 없음
 const WAITS={slow:{pass:2600,fail:1800,r3:1500,skip:1800,quiet:1200},normal:{pass:1300,fail:1800,r3:1500,skip:1800,quiet:1200},fast:{pass:700,fail:1100,r3:1000,skip:1200,quiet:800}};
 const W=k=>(WAITS[S.settings.speed]||WAITS.normal)[k];
-const READBACK_WAIT_MS=4000; // 정답을 다시 읽어 준 뒤 다음으로 넘어가기 전 기다리는 시간
+// 정답을 다시 읽어 준 뒤 다음으로 넘어가기 전 기다리는 시간 (진행 속도에 따라)
+const rbWait=()=>({slow:5000,normal:3000,fast:1500})[S.settings.speed]||3000;
 const ROUND_NAME=["","전체 문장","빈칸","뜻 보고 말하기"];
 // ===== 사진 보고 말하기 =====
 // 메모 칸에 "🖼 주소"를 넣으면 그 문장에 사진이 붙어요 (img/… 같은 저장소 경로, 구글 드라이브 공유 링크, https 주소)
@@ -851,7 +897,7 @@ function goBack(){if(P.running)stopP("⏸ 멈췄어요. ▶ 로 이어서 해요
   if(P.from==="stats"||P.from==="manage"){go(P.from);return;}
   P.queue=[];P.quiz=null;P.showResult=false;go("practice");}
 function setStatus(st,msg){P.status=st;P.msg=msg;renderP();}
-function stopP(msg,flush){P.gen++;P.running=false;try{speechSynthesis.cancel();}catch(e){}
+function stopP(msg,flush){P.gen++;P.running=false;try{speechSynthesis.cancel();}catch(e){}stopTTS();
   if(REC){try{REC.abort();}catch(e){}REC=null;}stopRecording();
   if(flush)tFlush();else tPause();
   if(msg!==undefined)setStatus("idle",msg);}
@@ -877,8 +923,10 @@ async function cycle(skipTTS){
   const g=++P.gen;P.running=true;P.result=null;P.interim="";P.hint=false;
   const s=cur();if(!s){stopP("문장을 찾을 수 없어요");return;}
   tStart(s.lang);
+  // 지금 문장과 다음 문장 소리를 미리 받아 둠 (Azure 목소리일 때 기다림 줄이기)
+  {const nx=byId(P.queue[P.i+1]);[s,nx].forEach(x=>{if(x){ttsPrefetch(plainText(x.lang,x.text),x.lang);if(x.ko)ttsPrefetch(x.ko,"ko");}});}
   const pr=getPrep();const text=plainText(s.lang,s.text);
-  const r3=(P.round===3&&!P.review)||!!P.quiz;let rb=false;const WR=k=>rb?READBACK_WAIT_MS:W(k);
+  const r3=(P.round===3&&!P.review)||!!P.quiz;let rb=false;const WR=k=>rb?rbWait():W(k);
   if(!skipTTS){
     if(r3&&isPhoto()&&imgOf(s)){setStatus("listen","🖼 사진을 보고 떠올려 보세요");await sleep(1500);}
     else if(r3){setStatus("listen","🔊 한국어 뜻을 들려드릴게요");await speak(s.ko,"ko");}
@@ -902,7 +950,7 @@ async function cycle(skipTTS){
   if(P.quiz){P.sess.quiz.n++;if(pass)P.sess.quiz.ok++;
     addLog({kind:"try",lang:s.lang,sid:s.id,text,round:3,score:best.pct,result:pass?"깜짝성공":"깜짝실패"});
     if(pass){setStatus("ok","⚡ 기억하고 있네요!");await sleep(WR("pass"));}
-    else{if(!P.sess.failed.includes(s.id))P.sess.failed.push(s.id);save();setStatus("bad","⚡ 아쉬워요! 정답을 들려드릴게요 (틀린 문장에 넣었어요)");await speak(text,s.lang);if(g!==P.gen)return;await sleep(S.settings.readBack?READBACK_WAIT_MS:W("fail"));}
+    else{if(!P.sess.failed.includes(s.id))P.sess.failed.push(s.id);save();setStatus("bad","⚡ 아쉬워요! 정답을 들려드릴게요 (틀린 문장에 넣었어요)");await speak(text,s.lang);if(g!==P.gen)return;await sleep(S.settings.readBack?rbWait():W("fail"));}
     if(g!==P.gen)return;P.quiz=null;P.prep=null;P.result=null;return advance(g);}
   // 3회차 복습: 정답 따라 하기 (실패 횟수에 안 셈)
   if(P.review){
@@ -1334,10 +1382,12 @@ function renderSettings(){
     <div class="set"><div class="t">일본어 읽기·로마자 기본 표시</div><label class="sw"><input type="checkbox" ${st.showRead?"checked":""} onchange="P.showRead=null;setS('showRead',this.checked)"><span></span></label></div>
     <div class="set"><div class="t">내 발음 녹음 (실험 기능)<div class="d">말한 걸 녹음해서 다시 들을 수 있어요. 기기에서 녹음을 지원하면 Azure 음성인식과 함께 녹음해요.</div></div><label class="sw"><input type="checkbox" ${st.record?"checked":""} onchange="setS('record',this.checked)"><span></span></label></div></div>
   <div class="card"><h2>목소리</h2>
+    <div class="set"><div class="t">읽어 주는 목소리<div class="d">Azure는 엣지의 자연스러운 목소리와 같은 계열이라 컴퓨터·폰에서 똑같이 들려요. 한 번 들은 문장은 저장해 둬서 다음엔 바로 나와요.</div></div><div class="seg"><button class="${st.tts!=="device"?"on":""}" onclick="setS('tts','azure')">Azure</button><button class="${st.tts==="device"?"on":""}" onclick="setS('tts','device')">기기</button></div></div>
     <div class="set"><div class="t">🇺🇸 영어 억양</div><div class="seg"><button class="${st.accent==="en-US"?"on":""}" onclick="S.settings.voiceEn='';setS('accent','en-US')">미국</button><button class="${st.accent==="en-GB"?"on":""}" onclick="S.settings.voiceEn='';setS('accent','en-GB')">영국</button></div></div>
+    ${st.tts!=="device"?[["en","🇺🇸 영어","Hello! Nice to meet you."],["ja","🇯🇵 일본어","こんにちは。よろしくお願いします。"],["ko","🇰🇷 한국어","안녕하세요. 오늘도 화이팅!"]].map(([lg,lb,sample])=>`<div class="set"><div class="t">${lb}</div><select style="width:150px" onchange="setS('${azSetKey(lg)}',this.value)">${AZ_VOICES[azKey(lg)].map(([id,nm])=>`<option value="${id}" ${id===azVoice(lg)?"selected":""}>${nm}</option>`).join("")}</select><button class="btn sm" onclick="speak('${sample}','${lg}')">🔊</button></div>`).join("")+"</div>":`
     <div class="set"><div class="t">🇺🇸 영어</div><select style="width:150px" onchange="setS('voiceEn',this.value)"><option value="">자동</option>${ve.map(v=>`<option ${v.name===st.voiceEn?"selected":""}>${esc(v.name)}</option>`).join("")}</select><button class="btn sm" onclick="speak('Hello! Nice to meet you.','en')">🔊</button></div>
     <div class="set"><div class="t">🇯🇵 일본어</div><select style="width:150px" onchange="setS('voiceJa',this.value)"><option value="">자동</option>${vj.map(v=>`<option ${v.name===st.voiceJa?"selected":""}>${esc(v.name)}</option>`).join("")}</select><button class="btn sm" onclick="speak('こんにちは。よろしくお願いします。','ja')">🔊</button></div>
-    <div class="set"><div class="t">🇰🇷 한국어<div class="d">3회차에서 뜻을 읽어 줄 때</div></div><select style="width:150px" onchange="setS('voiceKo',this.value)"><option value="">자동</option>${voicesFor("ko").map(v=>`<option ${v.name===st.voiceKo?"selected":""}>${esc(v.name)}</option>`).join("")}</select><button class="btn sm" onclick="speak('안녕하세요. 오늘도 화이팅!','ko')">🔊</button></div></div>
+    <div class="set"><div class="t">🇰🇷 한국어<div class="d">3회차에서 뜻을 읽어 줄 때</div></div><select style="width:150px" onchange="setS('voiceKo',this.value)"><option value="">자동</option>${voicesFor("ko").map(v=>`<option ${v.name===st.voiceKo?"selected":""}>${esc(v.name)}</option>`).join("")}</select><button class="btn sm" onclick="speak('안녕하세요. 오늘도 화이팅!','ko')">🔊</button></div></div>`}
   <div class="card"><h2>데이터</h2>
     <div class="grid2"><button class="btn" onclick="resetMine()">내 완료·틀림 표시 초기화</button><button class="btn danger" onclick="resetAll()">예시로 초기화</button></div>
     <p class="muted small">공부 기록(시간·점수)은 구글 시트에 남아요. 시트를 연결하지 않으면 이 기기에만 저장돼요.</p></div>
